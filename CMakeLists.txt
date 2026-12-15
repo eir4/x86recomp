@@ -209,6 +209,11 @@ if(FFMPEG_FOUND)
   # audio files decoded to PCM.
   add_library(recomp_wmvcore SHARED src/runtime/hle/wmvcore.cpp)
   target_link_libraries(recomp_wmvcore PUBLIC recomp_runtime PRIVATE PkgConfig::FFMPEG)
+
+  # The Windows Imaging Component (windowscodecs): an image file read into
+  # 32bppBGRA memory through CoCreateInstance, decoded by ffmpeg.
+  add_library(recomp_wic SHARED src/runtime/hle/wic.cpp)
+  target_link_libraries(recomp_wic PUBLIC recomp_runtime PRIVATE PkgConfig::FFMPEG)
 endif()
 
 # HLSL (D3DX 9's dialect) to GLSL (runtime/hlsl/hlsl.h); no HLE in it,

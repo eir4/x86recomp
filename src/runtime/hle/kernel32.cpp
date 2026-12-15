@@ -291,6 +291,35 @@ gaddr ModuleHandleOf(gaddr name, bool wide) {
 HLE64("kernel32.dll", GetModuleHandleA, 1) { return ModuleHandleOf(Arg(c, 0), false); }
 HLE64("kernel32.dll", GetModuleHandleW, 1) { return ModuleHandleOf(Arg(c, 0), true); }
 
+// GetModuleHandleExW(flags, name or address, HMODULE*): the handle as
+// GetModuleHandleW gives it, or with FROM_ADDRESS (4) the module whose image
+// holds the address. A pin (1) keeps the module loaded, which it always is
+// here; the reference count is never raised (UNCHANGED_REFCOUNT, 2).
+HLE64("kernel32.dll", GetModuleHandleExW, 3) {
+  const uint32_t flags = uint32_t(Arg(c, 0));
+  const gaddr out = Arg(c, 2);
+  if (!out) {
+    SetLastError(kErrorInvalidParameter);
+    return 0;
+  }
+  gaddr h = 0;
+  if (flags & 4) {
+    const gaddr va = Arg(c, 1);
+    if (va >= g_proc->img.image_base && va - g_proc->img.image_base < g_proc->img.image_size) {
+      h = g_proc->img.image_base;
+    } else {
+      std::lock_guard<std::recursive_mutex> l(g_loader_mu);
+      for (const Module& m : g_proc->modules)
+        if (m.refs && va >= m.img.image_base && va - m.img.image_base < m.img.image_size) h = m.img.image_base;
+    }
+    if (!h) SetLastError(kErrorModNotFound);
+  } else {
+    h = ModuleHandleOf(Arg(c, 1), true);
+  }
+  WrPtr(out, h);
+  return h ? 1 : 0;
+}
+
 // GetModuleFileNameW: as GetModuleFileNameA, in WCHARs.
 HLE64("kernel32.dll", GetModuleFileNameW, 3) {
   gaddr mod = Arg(c, 0), buf = Arg(c, 1);
@@ -1230,6 +1259,13 @@ HLE64("kernel32.dll", InitializeCriticalSectionAndSpinCount, 2) {
   return 1;
 }
 
+// InitializeCriticalSectionEx(cs, spinCount, flags): the flags (no debug
+// info, no recursion tracking) do not change what the HLE section does.
+HLE64("kernel32.dll", InitializeCriticalSectionEx, 3) {
+  InitCs(Arg(c, 0), uint32_t(Arg(c, 1)));
+  return 1;
+}
+
 HLE64("kernel32.dll", DeleteCriticalSection, 1) {
   std::lock_guard<std::mutex> l(g_cs_mu);
   g_cs.erase(Arg(c, 0));
@@ -1355,6 +1391,12 @@ HLE64("kernel32.dll", QueryPerformanceCounter, 1) {
 }
 
 HLE64("kernel32.dll", GetSystemTimeAsFileTime, 1) {
+  using namespace std::chrono;
+  auto ns = duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
+  Wr64(Arg(c, 0), uint64_t(ns / 100) + kFileTimeUnixEpoch);
+  return 0;
+}
+HLE64("kernel32.dll", GetSystemTimePreciseAsFileTime, 1) {
   using namespace std::chrono;
   auto ns = duration_cast<nanoseconds>(system_clock::now().time_since_epoch()).count();
   Wr64(Arg(c, 0), uint64_t(ns / 100) + kFileTimeUnixEpoch);

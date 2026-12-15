@@ -550,6 +550,56 @@ HLE64("kernel32.dll", SleepConditionVariableCS, 3) {
   return 1;
 }
 
+// SleepConditionVariableSRW(cv, srw, ms, flags): SleepConditionVariableCS on
+// a slim reader/writer lock, held shared when flags has
+// CONDITION_VARIABLE_LOCKMODE_SHARED (1). The lock is released with the
+// CondVar's mutex held, so a Wake right after still finds this thread waiting.
+HLE64("kernel32.dll", SleepConditionVariableSRW, 4) {
+  GuestSyncPoint sync;
+  CondVar& v = ObjectAt<CondVar>(Arg(c, 0));
+  SrwLock& s = ObjectAt<SrwLock>(Arg(c, 1));
+  const uint32_t ms = uint32_t(Arg(c, 2));
+  const bool shared = (Arg(c, 3) & 1) != 0;
+  bool woken;
+  {
+    std::unique_lock<std::mutex> l(v.m);
+    v.waiting++;
+    {
+      std::lock_guard<std::mutex> sl(s.m);
+      if (shared) {
+        --s.readers;
+      } else {
+        s.writer = false;
+      }
+    }
+    s.cv.notify_all();
+    auto pred = [&] { return v.released > 0; };
+    if (ms == kInfinite) {
+      v.cv.wait(l, pred);
+      woken = true;
+    } else {
+      woken = v.cv.wait_for(l, std::chrono::milliseconds(ms), pred);
+    }
+    v.waiting--;
+    if (woken) v.released--;
+  }
+  {
+    std::unique_lock<std::mutex> sl(s.m);
+    if (shared) {
+      s.cv.wait(sl, [&] { return !s.writer; });
+      s.readers++;
+    } else {
+      s.cv.wait(sl, [&] { return !s.writer && !s.readers; });
+      s.writer = true;
+    }
+  }
+  if (!woken) {
+    SetLastError(kErrorTimeout);
+    return 0;
+  }
+  return 1;
+}
+
 HLE64("kernel32.dll", WakeConditionVariable, 1) {
   GuestSyncPoint sync;
   CondVar& v = ObjectAt<CondVar>(Arg(c, 0));
@@ -641,6 +691,14 @@ HLE("kernel32.dll", TerminateThread, 2) {
 HLE("kernel32.dll", ExitThread, 1) {
   GuestSyncFence();  // OnGuestThreadFinished fences again after unwinding
   throw GuestThreadExit{uint32_t(Arg(c, 0))};
+}
+
+// FreeLibraryAndExitThread(module, code): a thread of a DLL ends without
+// the DLL being unloaded under it. Lifted modules stay mapped, so this is
+// ExitThread.
+HLE("kernel32.dll", FreeLibraryAndExitThread, 2) {
+  GuestSyncFence();  // OnGuestThreadFinished fences again after unwinding
+  throw GuestThreadExit{uint32_t(Arg(c, 1))};
 }
 
 HLE("kernel32.dll", GetThreadPriority, 1) {

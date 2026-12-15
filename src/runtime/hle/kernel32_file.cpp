@@ -14,6 +14,7 @@
 
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <map>
 #include <set>
 #include <mutex>
@@ -303,6 +304,15 @@ HLE64("kernel32.dll", GetStdHandle, 1) {
 }
 
 HLE("kernel32.dll", SetStdHandle, 2) { return 1; }
+
+// ReadConsoleW(h, buffer, chars, &read, control): the standard input of a
+// process started from the desktop is not a console; reading it fails as it
+// does on Windows.
+HLE("kernel32.dll", ReadConsoleW, 5) {
+  if (Arg(c, 3)) Wr32(Arg(c, 3), 0);
+  SetLastError(kErrorInvalidHandle);
+  return 0;
+}
 
 HLE("kernel32.dll", GetFileType, 1) {
   auto o = GetHandle(Arg(c, 0));
@@ -601,6 +611,18 @@ HLE("kernel32.dll", GetFileSize, 2) {
   return uint32_t(st.st_size);
 }
 
+// GetFileSizeEx(h, LARGE_INTEGER*).
+HLE("kernel32.dll", GetFileSizeEx, 2) {
+  int fd = FdOf(Arg(c, 0));
+  struct stat st;
+  if (fd < 0 || fstat(fd, &st) != 0 || !Arg(c, 1)) {
+    SetLastError(kErrorInvalidHandle);
+    return 0;
+  }
+  Wr64(Arg(c, 1), uint64_t(st.st_size));
+  return 1;
+}
+
 HLE("kernel32.dll", GetFileTime, 4) {
   int fd = FdOf(Arg(c, 0));
   struct stat st;
@@ -667,13 +689,12 @@ HLE("kernel32.dll", OpenFile, 3) {
 }
 HLE64("kernel32.dll", GetFileAttributesW, 1) { return GetFileAttributes(WidePath(Arg(c, 0))); }
 
-// GetFileAttributesExW(path, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA*).
-HLE64("kernel32.dll", GetFileAttributesExW, 3) {
-  if (Arg(c, 1) != 0) FatalF("GetFileAttributesExW: info level %llu", (unsigned long long)Arg(c, 1));
+// GetFileAttributesEx[AW](path, GetFileExInfoStandard, WIN32_FILE_ATTRIBUTE_DATA*).
+uint32_t GetFileAttributesEx(const std::string& path, uint64_t level, gaddr d) {
+  if (level != 0) FatalF("GetFileAttributesEx: info level %llu", (unsigned long long)level);
   struct stat st;
   uint32_t a;
-  if (!StatGuest(WidePath(Arg(c, 0)), &st, &a)) return 0;
-  gaddr d = Arg(c, 2);
+  if (!StatGuest(path, &st, &a)) return 0;
   Wr32(d + 0, a);
   PutFileTime(d + 4, platform::StatModifyTime(st));   // creation
   PutFileTime(d + 12, platform::StatAccessTime(st));  // access
@@ -681,6 +702,55 @@ HLE64("kernel32.dll", GetFileAttributesExW, 3) {
   Wr32(d + 28, uint32_t(uint64_t(st.st_size) >> 32));
   Wr32(d + 32, uint32_t(st.st_size));
   return 1;
+}
+HLE64("kernel32.dll", GetFileAttributesExA, 3) {
+  return GetFileAttributesEx(GStr(Arg(c, 0)), Arg(c, 1), Arg(c, 2));
+}
+HLE64("kernel32.dll", GetFileAttributesExW, 3) {
+  return GetFileAttributesEx(WidePath(Arg(c, 0)), Arg(c, 1), Arg(c, 2));
+}
+
+// GetPrivateProfileStringA(section, key, default, buffer, size, file): the
+// value of key in [section] of an INI file, as Windows reads one: names match
+// without regard to case, a line starting with ';' is a comment, the value is
+// trimmed and a pair of double or single quotes around it removed. A missing
+// file, section or key gives the default. Returns the characters copied (not
+// counting the NUL); a value that does not fit is cut to size - 1. A null
+// section or key (a list of names) is not supported. A file name without a
+// directory is read from the current directory (Windows reads the Windows
+// directory).
+HLE("kernel32.dll", GetPrivateProfileStringA, 6) {
+  if (!Arg(c, 0) || !Arg(c, 1)) FatalF("GetPrivateProfileStringA: a null section or key (list of names)");
+  const std::string section = Lower(GStr(Arg(c, 0))), key = Lower(GStr(Arg(c, 1)));
+  std::string value = Arg(c, 2) ? GStr(Arg(c, 2)) : std::string();
+  const gaddr buf = Arg(c, 3);
+  const uint32_t size = uint32_t(Arg(c, 4));
+  if (!Arg(c, 5)) FatalF("GetPrivateProfileStringA: no file");
+  auto trim = [](std::string t) {
+    size_t a = t.find_first_not_of(" \t\r\n"), b = t.find_last_not_of(" \t\r\n");
+    return a == std::string::npos ? std::string() : t.substr(a, b - a + 1);
+  };
+  std::ifstream in(HostPath(GStr(Arg(c, 5))));
+  bool in_section = false;
+  for (std::string line; in && std::getline(in, line);) {
+    line = trim(line);
+    if (line.empty() || line[0] == ';') continue;
+    if (line[0] == '[') {
+      size_t e = line.find(']');
+      in_section = e != std::string::npos && Lower(trim(line.substr(1, e - 1))) == section;
+      continue;
+    }
+    size_t eq = line.find('=');
+    if (!in_section || eq == std::string::npos || Lower(trim(line.substr(0, eq))) != key) continue;
+    value = trim(line.substr(eq + 1));
+    if (value.size() >= 2 && (value.front() == '"' || value.front() == '\'') && value.back() == value.front())
+      value = value.substr(1, value.size() - 2);
+    break;
+  }
+  if (!buf || size == 0) return 0;
+  if (value.size() > size - 1) value.resize(size - 1);
+  std::memcpy(GPtr(buf), value.c_str(), value.size() + 1);
+  return uint32_t(value.size());
 }
 
 // GetFileInformationByHandle(h, BY_HANDLE_FILE_INFORMATION*). The volume
@@ -901,7 +971,7 @@ void FillFindData(uint32_t fd, const std::string& host_dir, const std::string& n
   // cAlternateFileName (8.3) left empty.
 }
 
-uint32_t FindFirstFile(Ctx& c, const std::string& guest_pattern, bool wide) {
+uint32_t FindFirstFile(const std::string& guest_pattern, bool wide, gaddr data) {
   std::string pattern = AbsGuest(guest_pattern);
   size_t s = pattern.find_last_of('\\');
   std::string gdir = pattern.substr(0, s), mask = pattern.substr(s + 1);
@@ -924,12 +994,20 @@ uint32_t FindFirstFile(Ctx& c, const std::string& guest_pattern, bool wide) {
     SetLastError(kErrorFileNotFound);
     return kInvalidHandle;
   }
-  FillFindData(Arg(c, 1), f->entries[0].first, f->entries[0].second, wide);
+  FillFindData(data, f->entries[0].first, f->entries[0].second, wide);
   f->next = 1;
   return NewHandle(f);
 }
-HLE("kernel32.dll", FindFirstFileA, 2) { return FindFirstFile(c, GStr(Arg(c, 0)), false); }
-HLE("kernel32.dll", FindFirstFileW, 2) { return FindFirstFile(c, WidePath(Arg(c, 0)), true); }
+HLE("kernel32.dll", FindFirstFileA, 2) { return FindFirstFile(GStr(Arg(c, 0)), false, Arg(c, 1)); }
+HLE("kernel32.dll", FindFirstFileW, 2) { return FindFirstFile(WidePath(Arg(c, 0)), true, Arg(c, 1)); }
+// FindFirstFileExW(name, infoLevel, data, searchOp, filter, flags): the
+// standard and basic info levels both fill a WIN32_FIND_DATAW; name matching
+// is the only search op (a directory filter is advisory).
+HLE("kernel32.dll", FindFirstFileExW, 6) {
+  if (Arg(c, 1) > 1) FatalF("FindFirstFileExW: info level %llu", (unsigned long long)Arg(c, 1));
+  if (Arg(c, 3) != 0) FatalF("FindFirstFileExW: search op %llu", (unsigned long long)Arg(c, 3));
+  return FindFirstFile(WidePath(Arg(c, 0)), true, Arg(c, 2));
+}
 
 uint32_t FindNextFile(Ctx& c, bool wide) {
   auto o = GetHandle(Arg(c, 0));

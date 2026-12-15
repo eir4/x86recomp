@@ -348,8 +348,9 @@ separate game, client-game and UI modules) have every module lifted:
   GetModuleHandle/GetModuleFileName know the module while it is loaded.
   After the last FreeLibrary (DllMain detach) the next load maps the file
   afresh, so the DLL starts from its initial data as after a real unload.
-- Static TLS in a lifted DLL is refused: Windows XP did not set it up for
-  LoadLibrary'd DLLs, so DLLs of that era have none.
+- Static TLS in a lifted DLL is set up as on Vista and later: each gets a
+  TLS index after the EXE's, and every thread a block for each. TLS
+  callbacks are refused.
   DLL_THREAD_ATTACH/DETACH are not sent (not needed so far).
 
 ### x87: full 80-bit model
@@ -1222,9 +1223,7 @@ Guest address space:
   the allocator hands out [4 GiB, TEBs).
 - The PEB and TEBs have the x64 layouts (TEB Self +0x30, TLS array
   +0x58, PEB +0x60, LastErrorValue +0x68, TlsSlots +0x1480); x64 guests
-  see Windows 10 22H2. Lifted x64 DLLs may have static TLS (Vista and
-  later set it up for LoadLibrary'd DLLs): each gets a TLS index after
-  the EXE's, and every thread a block for each.
+  see Windows 10 22H2. Lifted DLLs may have static TLS (see the lifted-DLL notes).
 - Lifted code adds A to the base without masking. A wild pointer outside
   the window would reach host memory instead of faulting; guest pointers
   come from the guest's own image, stack and allocator, so this needs a
