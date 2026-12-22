@@ -483,7 +483,8 @@ int RunProcess(const GameConfig& game, const std::string& exe_path,
   p.vm.MarkReserved(p.img.image_base, p.img.image_size);
   for (const Module& m : p.modules) p.vm.MarkReserved(m.img.image_base, m.img.image_size);
 
-  // PEB: only the fields Win32 code commonly peeks at. x64 guests see
+  // PEB: only the fields Win32 code commonly peeks at (plus an empty
+  // process-parameters block). x64 guests see
   // Windows 10 (22H2), 32-bit ones Windows XP.
   if (p.x64) {
     p.mem.Commit(kPebVa64, 0x1000, Prot::RW);
@@ -493,6 +494,12 @@ int RunProcess(const GameConfig& game, const std::string& exe_path,
     Wr32(kPebVa64 + 0x11C, 0);      // OSMinorVersion
     Wr16(kPebVa64 + 0x120, 19045);  // OSBuildNumber
     Wr32(kPebVa64 + 0x124, 2);      // OSPlatformId: VER_PLATFORM_WIN32_NT
+    // ProcessParameters: an otherwise empty block in the PEB's page. Code
+    // (C runtimes in particular) reads its Flags word unconditionally.
+    Wr64(kPebVa64 + 0x20, kPebVa64 + 0x800);
+    Wr32(kPebVa64 + 0x800, 0x440);  // MaximumLength
+    Wr32(kPebVa64 + 0x804, 0x440);  // Length
+    Wr32(kPebVa64 + 0x808, 1);      // Flags: RTL_USER_PROC_PARAMS_NORMALIZED
   } else {
     p.mem.Commit(kPebVa, 0x1000, Prot::RW);
     Wr32(kPebVa + 0x08, uint32_t(p.img.image_base));
@@ -501,6 +508,12 @@ int RunProcess(const GameConfig& game, const std::string& exe_path,
     Wr32(kPebVa + 0xA8, 1);      // OSMinorVersion
     Wr16(kPebVa + 0xAC, 2600);   // OSBuildNumber
     Wr32(kPebVa + 0xB0, 2);      // OSPlatformId: VER_PLATFORM_WIN32_NT
+    // ProcessParameters: an otherwise empty block in the PEB's page. Code
+    // (C runtimes in particular) reads its Flags word unconditionally.
+    Wr32(kPebVa + 0x10, kPebVa + 0x400);
+    Wr32(kPebVa + 0x400, 0x290);  // MaximumLength
+    Wr32(kPebVa + 0x404, 0x290);  // Length
+    Wr32(kPebVa + 0x408, 1);      // Flags: RTL_USER_PROC_PARAMS_NORMALIZED
   }
 
   // The image's TLS index: slot 0 (lifted DLLs have theirs, MapModule).
