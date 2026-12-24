@@ -232,6 +232,11 @@ uint32_t QueryVtable() {
                       "GetType", "GetDataSize", "Issue", "GetData"});
 }
 
+uint32_t StateBlockVtable() {
+  return com::Vtable("d3d9.dll", "IDirect3DStateBlock9",
+                     {"QueryInterface", "AddRef", "Release", "GetDevice", "Capture", "Apply"});
+}
+
 template <typename T>
 T* Obj(Ctx& c, const char* iface) {
   T* o = com::As<T>(hle::Arg(c, 0));
@@ -887,6 +892,126 @@ HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateQuery", D3DDev9_CreateQuery, 3) {
   return D3D_OK;
 }
 
+// ---- IDirect3DDevice9: state blocks -------------------------------------------------
+
+// A copy of the device state a draw reads (D3DSBT_ALL): what Capture takes
+// from the device and Apply puts back. Render targets and the depth surface
+// are not state-block state. The bound objects are held by reference, as
+// the device holds them.
+struct StateBlock final : com::Tagged<com::TagOf("d3d9.StateBlock")> {
+  uint32_t device = 0;
+  Slot<Texture> textures[20];
+  Device::Stream streams[16];
+  Slot<Buffer> indices;
+  Slot<VertexDecl> decl;
+  Slot<Shader> vs, ps;
+  uint32_t rs[256] = {};
+  uint32_t ss[20][14] = {};
+  uint32_t tss[8][33] = {};
+  uint32_t fvf = 0;
+  BOOL software_vp = 0;
+  std::map<uint32_t, std::array<float, 16>> transforms;
+  float clip_planes[6][4] = {};
+  D3DVIEWPORT9 viewport{};
+  D3DRECT scissor{};
+  float vs_f[256][4] = {}, ps_f[224][4] = {};
+  int32_t vs_i[16][4] = {}, ps_i[16][4] = {};
+  BOOL vs_b[16] = {}, ps_b[16] = {};
+
+  ~StateBlock() override {
+    for (Slot<Texture>& t : textures) Bind(t, 0);
+    for (Device::Stream& st : streams) Bind(st.buffer, 0);
+    Bind(indices, 0);
+    Bind(decl, 0);
+    Bind(vs, 0);
+    Bind(ps, 0);
+  }
+};
+
+void CaptureState(const Device& d, StateBlock& b) {
+  for (int i = 0; i < 20; i++) Bind(b.textures[i], d.textures[i].guest);
+  for (int i = 0; i < 16; i++) {
+    Bind(b.streams[i].buffer, d.streams[i].buffer.guest);
+    b.streams[i].offset = d.streams[i].offset;
+    b.streams[i].stride = d.streams[i].stride;
+    b.streams[i].freq = d.streams[i].freq;
+  }
+  Bind(b.indices, d.indices.guest);
+  Bind(b.decl, d.decl.guest);
+  Bind(b.vs, d.vs.guest);
+  Bind(b.ps, d.ps.guest);
+  std::memcpy(b.rs, d.rs.v, sizeof b.rs);
+  std::memcpy(b.ss, d.ss, sizeof b.ss);
+  std::memcpy(b.tss, d.tss, sizeof b.tss);
+  b.fvf = d.fvf;
+  b.software_vp = d.software_vp;
+  b.transforms = d.transforms;
+  std::memcpy(b.clip_planes, d.clip_planes, sizeof b.clip_planes);
+  b.viewport = d.viewport;
+  b.scissor = d.scissor;
+  std::memcpy(b.vs_f, d.vs_f, sizeof b.vs_f);
+  std::memcpy(b.ps_f, d.ps_f, sizeof b.ps_f);
+  std::memcpy(b.vs_i, d.vs_i, sizeof b.vs_i);
+  std::memcpy(b.ps_i, d.ps_i, sizeof b.ps_i);
+  std::memcpy(b.vs_b, d.vs_b, sizeof b.vs_b);
+  std::memcpy(b.ps_b, d.ps_b, sizeof b.ps_b);
+}
+
+void ApplyState(Device& d, const StateBlock& b) {
+  for (int i = 0; i < 20; i++) Bind(d.textures[i], b.textures[i].guest);
+  for (int i = 0; i < 16; i++) {
+    Bind(d.streams[i].buffer, b.streams[i].buffer.guest);
+    d.streams[i].offset = b.streams[i].offset;
+    d.streams[i].stride = b.streams[i].stride;
+    d.streams[i].freq = b.streams[i].freq;
+  }
+  Bind(d.indices, b.indices.guest);
+  Bind(d.decl, b.decl.guest);
+  Bind(d.vs, b.vs.guest);
+  Bind(d.ps, b.ps.guest);
+  for (uint32_t s = 0; s < 256; s++) d.rs.Set(s, b.rs[s]);
+  for (uint32_t s = 0; s < 20; s++)
+    for (uint32_t t = 0; t < 14; t++) d.SetSamplerState(s, t, b.ss[s][t]);
+  std::memcpy(d.tss, b.tss, sizeof d.tss);
+  d.fvf = b.fvf;
+  d.software_vp = b.software_vp;
+  d.transforms = b.transforms;
+  for (uint32_t i = 0; i < 6; i++) {
+    std::memcpy(d.clip_planes[i], b.clip_planes[i], sizeof d.clip_planes[i]);
+    d.gfx->SetClipPlane(i, d.clip_planes[i]);
+  }
+  d.viewport = b.viewport;
+  d.scissor = b.scissor;
+  std::memcpy(d.vs_f, b.vs_f, sizeof d.vs_f);
+  std::memcpy(d.ps_f, b.ps_f, sizeof d.ps_f);
+  std::memcpy(d.vs_i, b.vs_i, sizeof d.vs_i);
+  std::memcpy(d.ps_i, b.ps_i, sizeof d.ps_i);
+  std::memcpy(d.vs_b, b.vs_b, sizeof d.vs_b);
+  std::memcpy(d.ps_b, b.ps_b, sizeof d.ps_b);
+  d.vs_f_version++;
+  d.ps_f_version++;
+  d.vs_ib_version++;
+  d.ps_ib_version++;
+}
+
+// (Type, ppSB): only D3DSBT_ALL, a copy of the whole state as it is now.
+// The pixel-only and vertex-only types, and recording between
+// BeginStateBlock and EndStateBlock, are not made: D3DERR_INVALIDCALL.
+HLE_NAMED("d3d9.dll", "IDirect3DDevice9::CreateStateBlock", D3DDev9_CreateStateBlock, 3) {
+  const uint32_t type = Arg(c, 1), out = Arg(c, 2);
+  if (!out) return D3DERR_INVALIDCALL;
+  if (type != 1) {  // D3DSBT_ALL
+    RECOMP_TRACE("  CreateStateBlock type %u: not available\n", type);
+    Wr32(out, 0);
+    return D3DERR_INVALIDCALL;
+  }
+  auto b = std::make_shared<StateBlock>();
+  b->device = Arg(c, 0);
+  CaptureState(*Dev(c), *b);
+  Wr32(out, com::Publish(b, StateBlockVtable()));
+  return D3D_OK;
+}
+
 // ---- IDirect3DDevice9: binding ------------------------------------------------------
 
 // (RenderTargetIndex, pRenderTarget): setting target 0 also resets the
@@ -1405,6 +1530,23 @@ HLE_NAMED("d3d9.dll", "IDirect3DQuery9::Issue", D3DQuery9_Issue, 2) {
 // (pData, dwSize, dwGetDataFlags): an EVENT is always signalled.
 HLE_NAMED("d3d9.dll", "IDirect3DQuery9::GetData", D3DQuery9_GetData, 4) {
   if (Arg(c, 1) && Arg(c, 2) >= sizeof(BOOL)) Wr32(Arg(c, 1), 1);
+  return D3D_OK;
+}
+
+HLE_NAMED("d3d9.dll", "IDirect3DStateBlock9::AddRef", D3DSB9_AddRef, 1) { return com::AddRef(Arg(c, 0)); }
+HLE_NAMED("d3d9.dll", "IDirect3DStateBlock9::Release", D3DSB9_Release, 1) { return com::Release(Arg(c, 0)); }
+HLE_NAMED("d3d9.dll", "IDirect3DStateBlock9::GetDevice", D3DSB9_GetDevice, 2) {
+  return GetDeviceOf(c, Obj<StateBlock>(c, "IDirect3DStateBlock9")->device);
+}
+// Capture: the state as the device has it now, into the block.
+HLE_NAMED("d3d9.dll", "IDirect3DStateBlock9::Capture", D3DSB9_Capture, 1) {
+  StateBlock* b = Obj<StateBlock>(c, "IDirect3DStateBlock9");
+  CaptureState(*DeviceOf(b->device), *b);
+  return D3D_OK;
+}
+HLE_NAMED("d3d9.dll", "IDirect3DStateBlock9::Apply", D3DSB9_Apply, 1) {
+  StateBlock* b = Obj<StateBlock>(c, "IDirect3DStateBlock9");
+  ApplyState(*DeviceOf(b->device), *b);
   return D3D_OK;
 }
 
