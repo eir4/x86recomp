@@ -1007,11 +1007,31 @@ HLE_NAMED("xlive.dll", "IXHV2Engine::#19", XhvSubmitIncomingChatData, 5) { retur
 
 // ---- guide UI: never shown -------------------------------------------------
 
-HLE_NAMED("xlive.dll", "#5214", XShowPlayerReviewUI, 3) { return 0; }
-HLE_NAMED("xlive.dll", "#5215", XShowGuideUI, 1) { return 0; }
-HLE_NAMED("xlive.dll", "#5252", XShowGamerCardUI, 3) { return 0; }
-HLE_NAMED("xlive.dll", "#5260", XShowSigninUI, 2) { return 0; }
-HLE_NAMED("xlive.dll", "#5365", XShowMarketplaceUI, 5) { return 0; }  // (.., ULONGLONG offer, ..)
+// The UI is not drawn, but a title that asked for it waits for the system's
+// notices that it opened and closed (it stops reading its input meanwhile):
+// every listener is told both, at once.
+void AnnounceUiClosed() {
+  std::vector<uint32_t> handles;
+  {
+    std::lock_guard<std::mutex> l(g_mu);
+    for (auto& [h, li] : g_listeners) {
+      if (!Matches(li.areas, kXnSysUi)) continue;
+      li.queue.push_back({kXnSysUi, 1});
+      li.queue.push_back({kXnSysUi, 0});
+      handles.push_back(h);
+    }
+  }
+  for (uint32_t h : handles) SignalEventHandle(h, false);
+}
+
+HLE_NAMED("xlive.dll", "#5214", XShowPlayerReviewUI, 3) { AnnounceUiClosed(); return 0; }
+HLE_NAMED("xlive.dll", "#5215", XShowGuideUI, 1) { AnnounceUiClosed(); return 0; }
+HLE_NAMED("xlive.dll", "#5252", XShowGamerCardUI, 3) { AnnounceUiClosed(); return 0; }
+HLE_NAMED("xlive.dll", "#5260", XShowSigninUI, 2) { AnnounceUiClosed(); return 0; }
+HLE_NAMED("xlive.dll", "#5365", XShowMarketplaceUI, 5) {  // (.., ULONGLONG offer, ..)
+  AnnounceUiClosed();
+  return 0;
+}
 
 // ---- protected data and PBuffers ---------------------------------------------
 
