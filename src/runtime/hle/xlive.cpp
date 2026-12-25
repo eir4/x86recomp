@@ -1128,8 +1128,17 @@ HLE_NAMED("xlive.dll", "#5295", XLivePBufferSetByteArray, 4) {
 
 // ---- users ----------------------------------------------------------------
 
+// The sign-in state user 0 reports: 1, eXUserSigninState_SignedInLocally
+// (default), or 2, SignedInToLive with <ID>_XLIVE_SIGNIN=live. Titles whose
+// multiplayer menus are offered only to a user signed in to the service need
+// the second; nothing here connects to it.
+uint32_t SigninState() {
+  static const char* mode = Env("XLIVE_SIGNIN");
+  return mode && std::strcmp(mode, "live") == 0 ? 2 : 1;
+}
+
 HLE_NAMED("xlive.dll", "#5262", XUserGetSigninState, 1) {
-  return Arg(c, 0) == 0 ? 1 : 0;  // eXUserSigninState_SignedInLocally
+  return Arg(c, 0) == 0 ? SigninState() : 0;
 }
 
 HLE_NAMED("xlive.dll", "#5263", XUserGetName, 3) {
@@ -1151,7 +1160,7 @@ HLE_NAMED("xlive.dll", "#5267", XUserGetSigninInfo, 3) {
   // offline one is xliveless's, which save folders are named after.
   Wr64(info + 0, (Arg(c, 1) & 1) ? OnlineXuid() : kXuid);
   Wr32(info + 8, 1);   // XUSER_INFO_FLAG_LIVE_ENABLED
-  Wr32(info + 12, 1);  // signed in locally
+  Wr32(info + 12, SigninState());
   PutStr(info + 24, PlayerName());
   return kErrorSuccess;
 }
