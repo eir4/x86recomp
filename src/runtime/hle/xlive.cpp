@@ -1383,10 +1383,16 @@ HLE_NAMED("xlive.dll", "#5305", XStorageUploadFromMemory, 5) {
   return Finish(Arg(c, 4), kErrorFunctionFailed);
 }
 
+// XTitleServerCreateEnumerator(pszServerInfo, cItems, pcbBuffer, phEnum).
+// The list of title servers is empty: the enumerator exists, with the buffer
+// size a caller needs for cItems rows (XTITLE_SERVER_INFO: address, flags and
+// a 32-byte info string), and XEnumerate on it reports no more items. A title
+// that treats a failed create as fatal would otherwise leave its state half
+// set up.
 HLE_NAMED("xlive.dll", "#5335", XTitleServerCreateEnumerator, 4) {
-  if (gaddr p = Arg(c, 2)) Wr32(p, 0);
-  if (gaddr p = Arg(c, 3)) Wr32(p, 0);
-  return kErrorFunctionFailed;
+  if (gaddr p = Arg(c, 2)) Wr32(p, uint32_t(Arg(c, 1)) * 40);
+  if (gaddr p = Arg(c, 3)) Wr32(p, DummyHandle());
+  return kErrorSuccess;
 }
 
 // XLiveContentCreateEnumerator(cItems, pRetrievalInfo, pcbBuffer, phEnum).
