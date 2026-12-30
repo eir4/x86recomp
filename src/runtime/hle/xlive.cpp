@@ -1134,7 +1134,10 @@ HLE_NAMED("xlive.dll", "#5295", XLivePBufferSetByteArray, 4) {
 // the second; nothing here connects to it.
 uint32_t SigninState() {
   static const char* mode = Env("XLIVE_SIGNIN");
-  return mode && std::strcmp(mode, "live") == 0 ? 2 : 1;
+  static const uint32_t state = mode && std::strcmp(mode, "live") == 0 ? 2 : 1;
+  static const bool logged = (WarnF("xlive: sign-in state reported to the title: %u\n", state), true);
+  (void)logged;
+  return state;
 }
 
 HLE_NAMED("xlive.dll", "#5262", XUserGetSigninState, 1) {
